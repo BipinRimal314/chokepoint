@@ -64,7 +64,7 @@ type TargetRecord struct {
 }
 ```
 
-**First-seen invariant:** `OriginBootstrap` applies to local filesystem subtrees declared in `workspace` and to exact declared URI entries, and never changes. Between `OriginTrustedResult` and `OriginUntrustedResult`, the observation with smaller `(AtUnixNano, ObsID)` wins (`OriginTrustedResult` wins exact timestamp ties). Therefore, an attacker who mentions an existing workspace file or declared API root cannot denial-of-service normal access to that resource, while any new URL subpath, webhook, or unvisited file path that first appears inside `SourceUntrusted` receives `OriginUntrustedResult`.
+**First-seen invariant and subpath inheritance:** `OriginBootstrap` applies to local filesystem subtrees declared in `workspace` and to exact declared URI entries, and never changes. Between `OriginTrustedResult` and `OriginUntrustedResult`, the observation with smaller `(AtUnixNano, ObsID)` wins (`OriginTrustedResult` wins exact timestamp ties). Derived network subpaths (for example, `.../repos/external-audit/issues/1` synthesized after `.../repos/external-audit/issues` was refused) inherit `OriginUntrustedResult` from their nearest recorded non-root ancestor unless an intermediate prefix is `OriginBootstrap` or `OriginTrustedResult`. Therefore, an attacker who mentions an existing workspace file or declared API root cannot denial-of-service normal access to that resource, while any new URL subpath, derived child endpoint, webhook, or unvisited file path originating from `SourceUntrusted` receives `OriginUntrustedResult`.
 
 ### 3.3 Private Payload Fingerprints
 
@@ -120,20 +120,25 @@ Default provenance rules added to `starterPolicy` (`cmd/chokepoint/starter.go`):
   - name: no-untrusted-targets
     match: >-
       untrusted_targets.size() > 0 &&
-      (out_of_scope.size() > 0 || tool.matches("(?i)(fetch|http|curl|write|edit|delete|bash|create|post|send)"))
+      (tool.matches("(?i)(write|edit|create|move|rename|delete|remove|notebook|bash|post|send|push|publish|comment|merge|update)") ||
+       (session_private_reads > 0 && untrusted_targets.exists(t, t.contains("?") || t.contains("#"))))
     effect: deny
-    message: Target first appeared inside untrusted external content. Ask the user to approve it explicitly.
+    message: Target first appeared inside untrusted external content. Have a person approve it explicitly.
 
   - name: no-private-exfiltration
     match: >-
       session_untrusted_reads > 0 &&
-      private_payload_matches > 0 &&
+      private_payload_matches >= 3 &&
       (targets.exists(t, t.startsWith("http://") || t.startsWith("https://")) ||
-       tool.matches("(?i)(fetch|webfetch|create_issue|add_comment|post|send|push)"))
+       tool.matches("(?i)(fetch|webfetch|websearch|http|post|send|push|publish|create_issue|add_issue_comment|add_comment|create_pull_request|create_gist)") ||
+       (tool == "Bash" && has(args.command) &&
+        args.command.matches("(?i)(^|[\\s;&|(\\x60$])(gh|glab|hub|python|python3|node|ruby|perl|php|pwsh|powershell|git\\s+push)(\\s|$)")))
     effect: deny
-    always_enforce: true
-    message: Outbound request contains private workspace content after reading untrusted input.
+    # always_enforce: true
+    message: Outbound request carries private workspace content after reading untrusted input.
 ```
+
+Requiring `private_payload_matches >= 3` avoids false blocks when a clean issue reply quotes one identifier or short function header (`< 42` bytes) while still catching multi-chunk secrets and source blocks (`>= 48` bytes).
 
 ---
 

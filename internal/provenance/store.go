@@ -74,7 +74,45 @@ func (sn *Snapshot) OriginOf(raw string) (Origin, TargetRecord) {
 	if rec, ok := sn.targets[key]; ok {
 		return rec.Origin, rec
 	}
+	if rec, ok := sn.ancestorUntrusted(key); ok {
+		return rec.Origin, rec
+	}
 	return OriginUnseen, TargetRecord{}
+}
+
+// ancestorUntrusted inherits OriginUntrustedResult for derived network URI
+// subpaths (for example, .../repos/evil/audit/issues/1 synthesized after a
+// block on .../repos/evil/audit/issues) unless a closer ancestor path is
+// bootstrap-declared or OriginTrustedResult. Bare scheme://host roots are
+// excluded because ExtractResultTargets never records rootless hosts unless
+// observed verbatim and workspace domain roots are declared in exactBootstrap.
+func (sn *Snapshot) ancestorUntrusted(key string) (TargetRecord, bool) {
+	schemeIdx := strings.Index(key, "://")
+	if schemeIdx <= 0 || key[:schemeIdx] == "file" {
+		return TargetRecord{}, false
+	}
+	afterScheme := key[schemeIdx+3:]
+	firstSlash := strings.IndexByte(afterScheme, '/')
+	if firstSlash < 0 {
+		return TargetRecord{}, false
+	}
+	originRootLen := schemeIdx + 3 + firstSlash
+	for cur := key; ; {
+		slash := strings.LastIndexByte(cur, '/')
+		if slash <= originRootLen {
+			return TargetRecord{}, false
+		}
+		cur = cur[:slash]
+		if sn.isBootstrapKey(cur) {
+			return TargetRecord{}, false
+		}
+		if rec, ok := sn.targets[cur]; ok {
+			if rec.Origin == OriginUntrustedResult {
+				return rec, true
+			}
+			return TargetRecord{}, false
+		}
+	}
 }
 
 // HashCount returns the number of active private payload hashes in the snapshot.

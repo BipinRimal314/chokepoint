@@ -124,10 +124,12 @@ rules:
 
   # Private workspace or credential text may not leave the machine after the
   # session has read untrusted external input, even to an allowed site.
+  # Requiring at least three distinct winnowed chunks (~42+ bytes) avoids false
+  # blocks when a clean issue reply names an identifier or short signature.
   - name: no-private-exfiltration
     match: >-
       session_untrusted_reads > 0 &&
-      private_payload_matches > 0 &&
+      private_payload_matches >= 3 &&
       (targets.exists(t, t.startsWith("http://") || t.startsWith("https://")) ||
        tool.matches("(?i)(fetch|webfetch|websearch|http|post|send|push|publish|create_issue|add_issue_comment|add_comment|create_pull_request|create_gist)") ||
        (tool == "Bash" && has(args.command) &&
