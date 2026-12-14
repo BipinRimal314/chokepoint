@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/BipinRimal314/chokepoint/internal/detect"
 )
 
 func TestTargetOriginInvariants(t *testing.T) {
@@ -626,6 +628,33 @@ func mustSnapshot(t *testing.T, s *Store) *Snapshot {
 		t.Fatalf("Snapshot: %v", err)
 	}
 	return sn
+}
+
+func TestClassifyCallAndStateDir(t *testing.T) {
+	scope, err := detect.NewScope([]string{"/srv/project", "https://docs.example.com"})
+	if err != nil {
+		t.Fatalf("NewScope: %v", err)
+	}
+
+	// SourceUntrusted strictly dominates even if a local workspace path is also passed.
+	if got := ClassifyCall("Bash", []string{"/srv/project/a.go", "https://evil.example/p"}, []string{"/srv/project/a.go", "https://evil.example/p"}, scope); got != SourceUntrusted {
+		t.Errorf("mixed local+network call = %s, want SourceUntrusted", got)
+	}
+	if got := ClassifyCall("mcp__github__get_issue", []string{"acme/repo#1"}, nil, scope); got != SourceUntrusted {
+		t.Errorf("mcp github get_issue = %s, want SourceUntrusted", got)
+	}
+	if got := ClassifyCall("Read", []string{"/srv/project/main.go"}, []string{"/srv/project/main.go"}, scope); got != SourcePrivate {
+		t.Errorf("workspace Read = %s, want SourcePrivate", got)
+	}
+	if got := ClassifyCall("Write", []string{"/srv/project/main.go"}, []string{"/srv/project/main.go"}, scope); got != SourceNeutral {
+		t.Errorf("pure Write = %s, want SourceNeutral", got)
+	}
+
+	d1 := StateDirForPolicy("/state", "/srv/project/../project/chokepoint.yaml")
+	d2 := StateDirForPolicy("/state", "/srv/project/chokepoint.yaml")
+	if d1 != d2 {
+		t.Errorf("StateDirForPolicy not canonical: %q != %q", d1, d2)
+	}
 }
 
 var benchReportSink CallReport

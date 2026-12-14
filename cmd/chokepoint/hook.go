@@ -15,6 +15,7 @@ import (
 	"github.com/BipinRimal314/chokepoint/internal/detect"
 	"github.com/BipinRimal314/chokepoint/internal/gateway"
 	"github.com/BipinRimal314/chokepoint/internal/policy"
+	"github.com/BipinRimal314/chokepoint/internal/provenance"
 )
 
 // The Claude Code hook: the same rules, audit log and report as the proxy,
@@ -26,20 +27,23 @@ import (
 // before the agent does, and can run where the agent cannot reach it. They
 // can be used together; see `hook install`.
 
-// hookEvent is the part of Claude Code's PreToolUse input the hook reads.
+// hookEvent is the part of Claude Code's PreToolUse and PostToolUse input the
+// hook reads.
 type hookEvent struct {
-	SessionID     string         `json:"session_id"`
-	Cwd           string         `json:"cwd"`
-	HookEventName string         `json:"hook_event_name"`
-	ToolName      string         `json:"tool_name"`
-	ToolInput     map[string]any `json:"tool_input"`
+	SessionID     string          `json:"session_id"`
+	Cwd           string          `json:"cwd"`
+	HookEventName string          `json:"hook_event_name"`
+	ToolName      string          `json:"tool_name"`
+	ToolInput     map[string]any  `json:"tool_input"`
+	ToolResponse  json.RawMessage `json:"tool_response"`
 }
 
 type hookConfig struct {
-	policyPath string
-	auditLog   string
-	mode       string
-	skipMCP    bool
+	policyPath    string
+	provenanceDir string
+	auditLog      string
+	mode          string
+	skipMCP       bool
 }
 
 // cmdHook dispatches `chokepoint hook`, `hook install` and `hook uninstall`.
@@ -66,6 +70,8 @@ func cmdHook(args []string) error {
 			cfg.policyPath = next()
 		case "--audit-log":
 			cfg.auditLog = next()
+		case "--provenance-dir":
+			cfg.provenanceDir = next()
 		case "--mode":
 			cfg.mode = next()
 		case "--skip-mcp":
@@ -94,8 +100,9 @@ func runHook(stdin io.Reader, stdout, stderr io.Writer, cfg hookConfig) (code in
 	if err := json.NewDecoder(stdin).Decode(&ev); err != nil {
 		return denyHook(stdout, stderr, "chokepoint hook could not read its input ("+err.Error()+"); refusing")
 	}
-	if ev.HookEventName != "" && ev.HookEventName != "PreToolUse" {
-		// Only PreToolUse can refuse a call. Anything else is not ours.
+	isPost := ev.HookEventName == "PostToolUse"
+	if ev.HookEventName != "" && ev.HookEventName != "PreToolUse" && !isPost {
+		// Only PreToolUse refuses calls and PostToolUse records tool outputs.
 		return 0
 	}
 	if cfg.skipMCP && strings.HasPrefix(ev.ToolName, "mcp__") {
@@ -106,20 +113,48 @@ func runHook(stdin io.Reader, stdout, stderr io.Writer, cfg hookConfig) (code in
 
 	pol, err := policy.Load(cfg.policyPath)
 	if err != nil {
+		if isPost {
+			fmt.Fprintf(stderr, "chokepoint: PostToolUse policy load: %v\n", err)
+			return 0
+		}
 		return denyHook(stdout, stderr, "chokepoint policy did not load ("+err.Error()+"); refusing every call until it is fixed")
 	}
 	if cfg.mode != "" {
 		pol.Mode = policy.Mode(cfg.mode)
 		if err := pol.Mode.Valid(); err != nil {
+			if isPost {
+				return 0
+			}
 			return denyHook(stdout, stderr, err.Error())
 		}
 	}
 	scope, err := detect.NewScope(pol.Workspace)
 	if err != nil {
+		if isPost {
+			fmt.Fprintf(stderr, "chokepoint: PostToolUse workspace: %v\n", err)
+			return 0
+		}
 		return denyHook(stdout, stderr, "chokepoint workspace is invalid ("+err.Error()+"); refusing")
 	}
 
 	targets, locations := hookTargets(ev)
+	store, err := openHookProvenance(cfg, pol.Workspace, ev.SessionID)
+	if err != nil {
+		if isPost {
+			fmt.Fprintf(stderr, "chokepoint: PostToolUse provenance store: %v\n", err)
+			return 0
+		}
+		return denyHook(stdout, stderr, "chokepoint provenance store failed ("+err.Error()+"); refusing")
+	}
+
+	if isPost {
+		class := provenance.ClassifyCall(ev.ToolName, targets, locations, scope)
+		if err := store.ObserveResult(ev.ToolName, class, ev.ToolResponse); err != nil {
+			fmt.Fprintf(stderr, "chokepoint: PostToolUse provenance record: %v\n", err)
+		}
+		return 0
+	}
+
 	var outOfScope []string
 	if scope.Declared() {
 		for _, l := range locations {
@@ -129,6 +164,8 @@ func runHook(stdin io.Reader, stdout, stderr io.Writer, cfg hookConfig) (code in
 		}
 	}
 
+	prov := store.EvaluateCall(targets, ev.ToolInput)
+
 	decision := pol.Evaluate(policy.Request{
 		Tool:          ev.ToolName,
 		Method:        "hook/PreToolUse",
@@ -137,12 +174,18 @@ func runHook(stdin io.Reader, stdout, stderr io.Writer, cfg hookConfig) (code in
 		ScopeDeclared: scope.Declared(),
 		OutOfScope:    outOfScope,
 		ArgsValid:     true,
+
+		SessionUntrustedReads: prov.SessionUntrustedReads,
+		SessionPrivateReads:   prov.SessionPrivateReads,
+		UntrustedTargets:      prov.UntrustedTargets,
+		UngroundedTargets:     prov.UngroundedTargets,
+		PrivatePayloadMatches: prov.PrivatePayloadMatches,
 	})
 	deny := decision.Effect == policy.EffectDeny
 	unenforced := deny && pol.Mode == policy.ModeMonitor && !decision.AlwaysEnforce
 
 	if cfg.auditLog != "" {
-		if err := recordHookDecision(cfg.auditLog, ev, decision, targets, len(outOfScope), unenforced); err != nil {
+		if err := recordHookDecision(cfg.auditLog, ev, decision, targets, len(outOfScope), prov, unenforced); err != nil {
 			// A decision that cannot be recorded is still made, but the
 			// operator has to hear about it: the report will be missing it.
 			fmt.Fprintf(stderr, "chokepoint: audit log: %v\n", err)
@@ -191,7 +234,27 @@ func hookFail(stdout io.Writer, err error) error {
 	return nil
 }
 
-func recordHookDecision(path string, ev hookEvent, d policy.Decision, targets []string, outOfScope int, unenforced bool) error {
+func openHookProvenance(cfg hookConfig, workspace []string, sessionID string) (*provenance.Store, error) {
+	dir := cfg.provenanceDir
+	if dir == "" {
+		policyAbs, err := filepath.Abs(cfg.policyPath)
+		if err != nil {
+			return nil, err
+		}
+		stateDir, err := auditDir()
+		if err != nil {
+			return nil, err
+		}
+		dir = provenance.StateDirForPolicy(stateDir, policyAbs)
+	}
+	return provenance.NewStore(dir, provenance.StoreOptions{
+		Workspace: workspace,
+		SessionID: sessionID,
+		Stream:    false,
+	})
+}
+
+func recordHookDecision(path string, ev hookEvent, d policy.Decision, targets []string, outOfScope int, prov provenance.CallReport, unenforced bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -216,6 +279,12 @@ func recordHookDecision(path string, ev hookEvent, d policy.Decision, targets []
 		ScoreUnavailable: true,
 		ScopeDeclared:    true,
 		OutOfScope:       outOfScope,
+
+		SessionUntrustedReads: prov.SessionUntrustedReads,
+		SessionPrivateReads:   prov.SessionPrivateReads,
+		UntrustedTargets:      prov.UntrustedTargets,
+		UngroundedTargets:     prov.UngroundedTargets,
+		PrivatePayloadMatches: prov.PrivatePayloadMatches,
 	})
 	return writeErr
 }
@@ -443,20 +512,23 @@ func cmdHookInstall(args []string) error {
 	}
 
 	return editJSONFile(settingsAbs, true, func(doc map[string]any) (string, bool) {
-		pre := preToolUse(doc)
-		kept, had := withoutChokepointHooks(pre)
 		entry := map[string]any{
 			"matcher": "*",
 			"hooks":   []any{map[string]any{"type": "command", "command": command, "timeout": 30}},
 		}
-		if had && hookCommandIn(pre) == command {
+		pre := hookList(doc, "PreToolUse")
+		post := hookList(doc, "PostToolUse")
+		keptPre, hadPre := withoutChokepointHooks(pre)
+		keptPost, hadPost := withoutChokepointHooks(post)
+		if hadPre && hadPost && hookCommandIn(pre) == command && hookCommandIn(post) == command {
 			return "already installed", false
 		}
-		setPreToolUse(doc, append(kept, entry))
-		if had {
+		setHookList(doc, "PreToolUse", append(keptPre, entry))
+		setHookList(doc, "PostToolUse", append(keptPost, entry))
+		if hadPre || hadPost {
 			return "hook updated", true
 		}
-		return "hook installed: every Claude Code tool call is checked against " + policyAbs, true
+		return "hook installed: every Claude Code tool call and response is checked against " + policyAbs, true
 	})
 }
 
@@ -473,35 +545,45 @@ func cmdHookUninstall(args []string) error {
 		return err
 	}
 	return editJSONFile(settingsAbs, false, func(doc map[string]any) (string, bool) {
-		kept, had := withoutChokepointHooks(preToolUse(doc))
-		if !had {
+		keptPre, hadPre := withoutChokepointHooks(hookList(doc, "PreToolUse"))
+		keptPost, hadPost := withoutChokepointHooks(hookList(doc, "PostToolUse"))
+		if !hadPre && !hadPost {
 			return "no chokepoint hook installed", false
 		}
-		setPreToolUse(doc, kept)
+		setHookList(doc, "PreToolUse", keptPre)
+		setHookList(doc, "PostToolUse", keptPost)
 		return "hook removed", true
 	})
 }
 
 func preToolUse(doc map[string]any) []any {
-	hooks, _ := doc["hooks"].(map[string]any)
-	pre, _ := hooks["PreToolUse"].([]any)
-	return pre
+	return hookList(doc, "PreToolUse")
 }
 
-func setPreToolUse(doc map[string]any, pre []any) {
+func postToolUse(doc map[string]any) []any {
+	return hookList(doc, "PostToolUse")
+}
+
+func hookList(doc map[string]any, event string) []any {
+	hooks, _ := doc["hooks"].(map[string]any)
+	list, _ := hooks[event].([]any)
+	return list
+}
+
+func setHookList(doc map[string]any, event string, list []any) {
 	hooks, _ := doc["hooks"].(map[string]any)
 	if hooks == nil {
 		hooks = map[string]any{}
 		doc["hooks"] = hooks
 	}
-	if len(pre) == 0 {
-		delete(hooks, "PreToolUse")
+	if len(list) == 0 {
+		delete(hooks, event)
 		if len(hooks) == 0 {
 			delete(doc, "hooks")
 		}
 		return
 	}
-	hooks["PreToolUse"] = pre
+	hooks[event] = list
 }
 
 // withoutChokepointHooks drops matcher groups whose hooks run `chokepoint

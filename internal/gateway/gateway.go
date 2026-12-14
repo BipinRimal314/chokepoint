@@ -18,6 +18,7 @@ import (
 	"github.com/BipinRimal314/chokepoint/internal/inventory"
 	"github.com/BipinRimal314/chokepoint/internal/jsonrpc"
 	"github.com/BipinRimal314/chokepoint/internal/policy"
+	"github.com/BipinRimal314/chokepoint/internal/provenance"
 	"github.com/BipinRimal314/chokepoint/internal/proxy"
 )
 
@@ -95,6 +96,13 @@ type DecisionEvent struct {
 	// SchemaViolations describes what failed. Attacker-influenced, like
 	// Targets, so it belongs on a span and never on a metric label.
 	SchemaViolations []string
+
+	// Provenance facts observed across the active project session.
+	SessionUntrustedReads int
+	SessionPrivateReads   int
+	UntrustedTargets      []string
+	UngroundedTargets     []string
+	PrivatePayloadMatches int
 }
 
 // CompletionEvent reports the upstream's answer to a forwarded call.
@@ -156,7 +164,10 @@ type Options struct {
 	// Inventory fingerprints advertised tool definitions and reports mutation.
 	// Nil disables the check entirely, including the policy variables it feeds.
 	Inventory *inventory.Registry
-	Logger    *slog.Logger
+	// Provenance tracks response-grounded target origins and private payload
+	// fingerprints across processes. Nil disables provenance tracking.
+	Provenance *provenance.Store
+	Logger     *slog.Logger
 	Observer  Observer
 	// Monitor forwards calls the policy denies instead of refusing them, and
 	// records each as a violation that was not enforced. It is the switch for
@@ -188,8 +199,10 @@ type Gateway struct {
 }
 
 type pendingCall struct {
-	tool    string
-	startAt time.Time
+	tool      string
+	targets   []string
+	locations []string
+	startAt   time.Time
 }
 
 // New returns a Gateway.
@@ -322,6 +335,10 @@ func (g *Gateway) inspectCall(msg *jsonrpc.Message, name string, args map[string
 	window := g.rateWindow()
 	rate := g.countsInWindow(window, now)
 	schemaKnown, violations := g.opts.Inventory.Validate(params.Name, params.Arguments)
+	var prov provenance.CallReport
+	if g.opts.Provenance != nil {
+		prov = g.opts.Provenance.EvaluateCall(targets, params.Arguments)
+	}
 
 	decision := g.evaluate(policy.Request{
 		Tool:               params.Name,
@@ -343,6 +360,12 @@ func (g *Gateway) inspectCall(msg *jsonrpc.Message, name string, args map[string
 		SchemaKnown:      schemaKnown,
 		ArgsValid:        len(violations) == 0,
 		SchemaViolations: violations,
+
+		SessionUntrustedReads: prov.SessionUntrustedReads,
+		SessionPrivateReads:   prov.SessionPrivateReads,
+		UntrustedTargets:      prov.UntrustedTargets,
+		UngroundedTargets:     prov.UngroundedTargets,
+		PrivatePayloadMatches: prov.PrivatePayloadMatches,
 	})
 
 	unenforced := decision.Effect == policy.EffectDeny && g.opts.Monitor && !decision.AlwaysEnforce
@@ -376,6 +399,12 @@ func (g *Gateway) inspectCall(msg *jsonrpc.Message, name string, args map[string
 			SchemaKnown:      schemaKnown,
 			ArgsValid:        len(violations) == 0,
 			SchemaViolations: violations,
+
+			SessionUntrustedReads: prov.SessionUntrustedReads,
+			SessionPrivateReads:   prov.SessionPrivateReads,
+			UntrustedTargets:      prov.UntrustedTargets,
+			UngroundedTargets:     prov.UngroundedTargets,
+			PrivatePayloadMatches: prov.PrivatePayloadMatches,
 		})
 	}
 
@@ -388,7 +417,7 @@ func (g *Gateway) inspectCall(msg *jsonrpc.Message, name string, args map[string
 			"targets", targets,
 			"out_of_scope", len(outOfScope),
 		)
-		g.trackPending(msg, params.Name)
+		g.trackPending(msg, params.Name, targets, locations)
 		return proxy.Interception{Decision: proxy.Forward}, nil
 
 	case decision.Effect == policy.EffectDeny:
@@ -400,7 +429,7 @@ func (g *Gateway) inspectCall(msg *jsonrpc.Message, name string, args map[string
 			"decomposition_score", assessment.Score,
 			"out_of_scope", len(outOfScope),
 		)
-		reply, err := g.denialFor(msg, decision, assessment, outOfScope)
+		reply, err := g.denialFor(msg, decision, assessment, outOfScope, prov.UntrustedTargets)
 		if err != nil {
 			return proxy.Interception{}, err
 		}
@@ -411,7 +440,7 @@ func (g *Gateway) inspectCall(msg *jsonrpc.Message, name string, args map[string
 			g.opts.Logger.Info("tool call audited",
 				"tool", params.Name, "rules", decision.Audited)
 		}
-		g.trackPending(msg, params.Name)
+		g.trackPending(msg, params.Name, targets, locations)
 		return proxy.Interception{Decision: proxy.Forward}, nil
 	}
 }
@@ -421,7 +450,7 @@ func (g *Gateway) inspectCall(msg *jsonrpc.Message, name string, args map[string
 // The payload names the rule and the score because the agent is the party that
 // has to change course, and "denied" with no reason produces either a retry
 // loop or a give-up — both worse than an explanation.
-func (g *Gateway) denialFor(msg *jsonrpc.Message, d policy.Decision, a detect.Assessment, outOfScope []string) ([]byte, error) {
+func (g *Gateway) denialFor(msg *jsonrpc.Message, d policy.Decision, a detect.Assessment, outOfScope, untrustedTargets []string) ([]byte, error) {
 	// Always names chokepoint, so an agent, and a person reading its
 	// transcript, can tell a policy refusal from the server failing.
 	message := "blocked by chokepoint policy"
@@ -442,6 +471,9 @@ func (g *Gateway) denialFor(msg *jsonrpc.Message, d policy.Decision, a detect.As
 	// problem.
 	if len(outOfScope) > 0 {
 		data["out_of_scope"] = outOfScope
+	}
+	if len(untrustedTargets) > 0 {
+		data["untrusted_targets"] = untrustedTargets
 	}
 
 	return jsonrpc.ErrorResponse(msg.ID, jsonrpc.CodePolicyDenied, message, data)
@@ -602,14 +634,19 @@ func (g *Gateway) inspectToolListing(msg *jsonrpc.Message) {
 	}
 }
 
-func (g *Gateway) trackPending(msg *jsonrpc.Message, tool string) {
+func (g *Gateway) trackPending(msg *jsonrpc.Message, tool string, targets, locations []string) {
 	key := msg.IDKey()
 	if key == "" {
 		return
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.pending[key] = pendingCall{tool: tool, startAt: time.Now()}
+	g.pending[key] = pendingCall{
+		tool:      tool,
+		targets:   targets,
+		locations: locations,
+		startAt:   time.Now(),
+	}
 }
 
 // completeResponse attributes a response to the request that caused it.
@@ -637,6 +674,11 @@ func (g *Gateway) completeResponse(msg *jsonrpc.Message) {
 			Errored:    true,
 			At:         time.Now(),
 		})
+	} else if g.opts.Provenance != nil && len(msg.Result) > 0 {
+		class := provenance.ClassifyCall(call.tool, call.targets, call.locations, g.opts.Scope)
+		if err := g.opts.Provenance.ObserveResult(call.tool, class, msg.Result); err != nil {
+			g.opts.Logger.Warn("provenance observation failed", "tool", call.tool, "error", err)
+		}
 	}
 
 	if g.opts.Observer != nil {

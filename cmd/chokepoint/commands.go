@@ -18,6 +18,7 @@ import (
 
 	"github.com/BipinRimal314/chokepoint/internal/audit"
 	"github.com/BipinRimal314/chokepoint/internal/policy"
+	"github.com/BipinRimal314/chokepoint/internal/provenance"
 )
 
 // subcommands are dispatched on the first argument. Anything else is the
@@ -29,6 +30,7 @@ var subcommands = map[string]func(args []string) error{
 	"unwrap": cmdUnwrap,
 	"report": cmdReport,
 	"hook":   cmdHook,
+	"reset":  cmdReset,
 }
 
 const defaultPolicyFile = "chokepoint.yaml"
@@ -369,6 +371,51 @@ func toAny(s []string) []any {
 		out[i] = v
 	}
 	return out
+}
+
+// cmdReset clears active session provenance for a policy across wrapped servers
+// and host hooks.
+func cmdReset(args []string) error {
+	policyPath := defaultPolicyFile
+	var provDir string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--policy":
+			if i+1 >= len(args) {
+				return errors.New("--policy needs a path")
+			}
+			i++
+			policyPath = args[i]
+		case "--provenance-dir":
+			if i+1 >= len(args) {
+				return errors.New("--provenance-dir needs a path")
+			}
+			i++
+			provDir = args[i]
+		default:
+			return fmt.Errorf("reset: unknown option %q", args[i])
+		}
+	}
+	policyAbs, err := filepath.Abs(policyPath)
+	if err != nil {
+		return err
+	}
+	if provDir == "" {
+		stateDir, err := auditDir()
+		if err != nil {
+			return err
+		}
+		provDir = provenance.StateDirForPolicy(stateDir, policyAbs)
+	}
+	store, err := provenance.NewStore(provDir, provenance.StoreOptions{})
+	if err != nil {
+		return err
+	}
+	if err := store.Reset(); err != nil {
+		return err
+	}
+	fmt.Printf("reset provenance state for %s\n", policyAbs)
+	return nil
 }
 
 // cmdReport reads audit logs and prints what the agent did and every breach.

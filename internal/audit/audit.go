@@ -75,6 +75,11 @@ const (
 	KeySchemaKnown      = "chokepoint.schema.known"
 	KeyArgsValid        = "chokepoint.schema.args_valid"
 	KeySchemaViolations = "chokepoint.schema.violations"
+
+	KeyProvUntrustedReads = "chokepoint.provenance.untrusted_reads"
+	KeyProvPrivateReads   = "chokepoint.provenance.private_reads"
+	KeyProvUntrustedTgts  = "chokepoint.provenance.untrusted_targets"
+	KeyProvPayloadMatches = "chokepoint.provenance.payload_matches"
 )
 
 // OperationToolCall is the gen_ai.operation.name value for a tool call.
@@ -154,6 +159,18 @@ func Attributes(ev gateway.DecisionEvent) []Attr {
 			Attr{KeyOutOfScope, ev.OutOfScope},
 			Attr{KeySessionOutOf, ev.SessionOutOfScope},
 		)
+	}
+	if ev.SessionUntrustedReads > 0 || ev.SessionPrivateReads > 0 {
+		attrs = append(attrs,
+			Attr{KeyProvUntrustedReads, ev.SessionUntrustedReads},
+			Attr{KeyProvPrivateReads, ev.SessionPrivateReads},
+		)
+	}
+	if len(ev.UntrustedTargets) > 0 {
+		attrs = append(attrs, Attr{KeyProvUntrustedTgts, ev.UntrustedTargets})
+	}
+	if ev.PrivatePayloadMatches > 0 {
+		attrs = append(attrs, Attr{KeyProvPayloadMatches, ev.PrivatePayloadMatches})
 	}
 	return attrs
 }

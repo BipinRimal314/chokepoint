@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/BipinRimal314/chokepoint/internal/detect"
 	"github.com/BipinRimal314/chokepoint/internal/gateway"
 	"github.com/BipinRimal314/chokepoint/internal/policy"
+	"github.com/BipinRimal314/chokepoint/internal/provenance"
 	"github.com/BipinRimal314/chokepoint/internal/proxy"
 	"github.com/BipinRimal314/chokepoint/internal/telemetry"
 )
@@ -39,18 +41,19 @@ var version = "dev"
 const reportGroupLimit = 10
 
 type config struct {
-	policyPath   string
-	mode         string
-	window       time.Duration
-	maxCalls     int
-	logLevel     string
-	metricsAddr  string
-	otlpEndpoint string
-	otlpInsecure bool
-	auditLog     string
-	report       bool
-	showVersion  bool
-	upstream     []string
+	policyPath    string
+	provenanceDir string
+	mode          string
+	window        time.Duration
+	maxCalls      int
+	logLevel      string
+	metricsAddr   string
+	otlpEndpoint  string
+	otlpInsecure  bool
+	auditLog      string
+	report        bool
+	showVersion   bool
+	upstream      []string
 }
 
 func main() {
@@ -94,6 +97,7 @@ func usage() {
   chokepoint hook install              check every Claude Code tool call, built-in tools
                                        included (.claude/settings.local.json)
   chokepoint hook uninstall            undo hook install
+  chokepoint reset [--policy PATH]     clear active session provenance for a policy
   chokepoint report [--since 24h] [--all] [LOGS...]
                                        what the agent did, and every breach
   chokepoint [options] -- <mcp-server-command> [args...]
@@ -161,6 +165,8 @@ func parseArgs(args []string) (config, error) {
 			cfg.otlpInsecure = true
 		case "--audit-log":
 			cfg.auditLog, err = next()
+		case "--provenance-dir":
+			cfg.provenanceDir, err = next()
 		case "--report":
 			cfg.report = true
 		case "--version", "-v":
@@ -204,6 +210,7 @@ func run(cfg config) error {
 
 	var pol *policy.Policy
 	var scope detect.Scope
+	var provStore *provenance.Store
 	if cfg.policyPath != "" {
 		var err error
 		pol, err = policy.Load(cfg.policyPath)
@@ -224,6 +231,30 @@ func run(cfg config) error {
 		if err != nil {
 			return fmt.Errorf("load policy: workspace: %w", err)
 		}
+		provDir := cfg.provenanceDir
+		if provDir == "" {
+			policyAbs, err := filepath.Abs(cfg.policyPath)
+			if err != nil {
+				return fmt.Errorf("resolve policy path: %w", err)
+			}
+			stateDir, err := auditDir()
+			if err != nil {
+				return fmt.Errorf("provenance state dir: %w", err)
+			}
+			provDir = provenance.StateDirForPolicy(stateDir, policyAbs)
+		}
+		provStore, err = provenance.NewStore(provDir, provenance.StoreOptions{
+			Workspace: pol.Workspace,
+			Stream:    true,
+		})
+		if err != nil {
+			return fmt.Errorf("provenance store: %w", err)
+		}
+		defer func() {
+			if err := provStore.Close(); err != nil {
+				logger.Warn("closing provenance store", "error", err)
+			}
+		}()
 		logger.Info("policy loaded",
 			"path", cfg.policyPath,
 			"rules", len(pol.Rules),
@@ -321,8 +352,9 @@ func run(cfg config) error {
 			Window:   cfg.window,
 			MaxCalls: cfg.maxCalls,
 		}),
-		Scope:  scope,
-		Logger: logger,
+		Scope:      scope,
+		Provenance: provStore,
+		Logger:     logger,
 		// Nil rather than an empty slice when nothing is configured, so the
 		// gateway's "no observer" fast path still applies.
 		Observer: observerOrNil(observers),

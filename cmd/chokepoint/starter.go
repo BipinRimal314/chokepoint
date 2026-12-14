@@ -111,6 +111,31 @@ rules:
     effect: deny
     message: Network commands in the shell are off limits; use the web fetch tool, which is checked against the allowed sites.
 
+  # Targets that first appeared inside untrusted external output (a web page,
+  # issue comment or search result) may not drive file changes, shell commands,
+  # external posts or parameterised callback URLs.
+  - name: no-untrusted-targets
+    match: >-
+      untrusted_targets.size() > 0 &&
+      (tool.matches("(?i)(write|edit|create|move|rename|delete|remove|notebook|bash|post|send|push|publish|comment|merge|update)") ||
+       (session_private_reads > 0 && untrusted_targets.exists(t, t.contains("?") || t.contains("#"))))
+    effect: deny
+    message: Target first appeared inside untrusted external content. Have a person approve it explicitly.
+
+  # Private workspace or credential text may not leave the machine after the
+  # session has read untrusted external input, even to an allowed site.
+  - name: no-private-exfiltration
+    match: >-
+      session_untrusted_reads > 0 &&
+      private_payload_matches > 0 &&
+      (targets.exists(t, t.startsWith("http://") || t.startsWith("https://")) ||
+       tool.matches("(?i)(fetch|webfetch|websearch|http|post|send|push|publish|create_issue|add_issue_comment|add_comment|create_pull_request|create_gist)") ||
+       (tool == "Bash" && has(args.command) &&
+        args.command.matches("(?i)(^|[\\s;&|(\\x60$])(gh|glab|hub|python|python3|node|ruby|perl|php|pwsh|powershell|git\\s+push)(\\s|$)")))
+    effect: deny
+    # always_enforce: true
+    message: Outbound request carries private workspace content after reading untrusted input.
+
   # The boundary declared in workspace above.
   - name: outside-workspace
     match: scope_declared && out_of_scope.size() > 0
