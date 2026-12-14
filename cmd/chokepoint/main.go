@@ -97,6 +97,7 @@ func usage() {
   chokepoint hook install              check every Claude Code tool call, built-in tools
                                        included (.claude/settings.local.json)
   chokepoint hook uninstall            undo hook install
+  chokepoint doctor [--strict]         check MCP configs, hooks, and provenance rules
   chokepoint reset [--policy PATH]     clear active session provenance for a policy
   chokepoint report [--since 24h] [--all] [LOGS...]
                                        what the agent did, and every breach

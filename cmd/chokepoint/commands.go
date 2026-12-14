@@ -31,6 +31,7 @@ var subcommands = map[string]func(args []string) error{
 	"report": cmdReport,
 	"hook":   cmdHook,
 	"reset":  cmdReset,
+	"doctor": cmdDoctor,
 }
 
 const defaultPolicyFile = "chokepoint.yaml"
