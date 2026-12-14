@@ -163,6 +163,21 @@ type Request struct {
 	// SchemaViolations describes what failed, bounded and sorted. Empty when
 	// ArgsValid.
 	SchemaViolations []string
+	// SessionUntrustedReads is how many completed untrusted reads this session
+	// has observed across wrapped servers and host hooks.
+	SessionUntrustedReads int
+	// SessionPrivateReads is how many completed private reads this session has
+	// observed across wrapped servers and host hooks.
+	SessionPrivateReads int
+	// UntrustedTargets holds this call's targets that first entered the session
+	// inside an untrusted tool response.
+	UntrustedTargets []string
+	// UngroundedTargets holds this call's targets that have not appeared in the
+	// declared workspace or any prior tool response.
+	UngroundedTargets []string
+	// PrivatePayloadMatches is how many distinct winnowed private-read hashes
+	// matched this call's arguments (including URL, Base64, and hex decodings).
+	PrivatePayloadMatches int
 }
 
 // HasAlwaysEnforce reports whether any rule keeps blocking in monitor mode.
@@ -240,6 +255,11 @@ func declarations() []cel.EnvOption {
 		cel.Variable("scope_declared", cel.BoolType),
 		cel.Variable("out_of_scope", cel.ListType(cel.StringType)),
 		cel.Variable("session_out_of_scope", cel.IntType),
+		cel.Variable("session_untrusted_reads", cel.IntType),
+		cel.Variable("session_private_reads", cel.IntType),
+		cel.Variable("untrusted_targets", cel.ListType(cel.StringType)),
+		cel.Variable("ungrounded_targets", cel.ListType(cel.StringType)),
+		cel.Variable("private_payload_matches", cel.IntType),
 	}
 }
 
@@ -356,6 +376,12 @@ func (p *Policy) Evaluate(req Request) Decision {
 		"scope_declared":       req.ScopeDeclared,
 		"out_of_scope":         req.OutOfScope,
 		"session_out_of_scope": req.SessionOutOfScope,
+
+		"session_untrusted_reads": req.SessionUntrustedReads,
+		"session_private_reads":   req.SessionPrivateReads,
+		"untrusted_targets":       req.UntrustedTargets,
+		"ungrounded_targets":      req.UngroundedTargets,
+		"private_payload_matches": req.PrivatePayloadMatches,
 	}
 	if vars["args"] == nil {
 		vars["args"] = map[string]any{}
@@ -368,6 +394,12 @@ func (p *Policy) Evaluate(req Request) Decision {
 	}
 	if req.SchemaViolations == nil {
 		vars["schema_violations"] = []string{}
+	}
+	if req.UntrustedTargets == nil {
+		vars["untrusted_targets"] = []string{}
+	}
+	if req.UngroundedTargets == nil {
+		vars["ungrounded_targets"] = []string{}
 	}
 
 	var audited []string

@@ -562,3 +562,88 @@ rules:
 		t.Error("always_enforce on an audit rule was accepted")
 	}
 }
+
+func TestProvenanceRulesAndZeroRequestCompatibility(t *testing.T) {
+	p := mustParse(t, `
+default_effect: allow
+rules:
+  - name: no-untrusted-targets
+    match: >-
+      untrusted_targets.size() > 0 &&
+      (out_of_scope.size() > 0 || tool.matches("(?i)(fetch|http|curl|write|edit|delete|bash|create|post|send)"))
+    effect: deny
+    message: Target first appeared inside untrusted external content.
+
+  - name: no-private-exfiltration
+    match: >-
+      session_untrusted_reads > 0 &&
+      private_payload_matches > 0 &&
+      (targets.exists(t, t.startsWith("http://") || t.startsWith("https://")) ||
+       tool.matches("(?i)(fetch|webfetch|create_issue|add_comment|post|send|push)"))
+    effect: deny
+    always_enforce: true
+    message: Outbound request contains private workspace content after reading untrusted input.
+
+  - name: audit-ungrounded
+    match: session_private_reads > 0 && ungrounded_targets.exists(t, t.startsWith("https://"))
+    effect: audit
+`)
+
+	// Zero-value Request{} backward compatibility: nil slices evaluate cleanly.
+	if got := p.Evaluate(Request{}); got.Effect != EffectAllow || len(got.Audited) != 0 {
+		t.Fatalf("zero Request{} = %+v, want allow with no evaluation errors", got)
+	}
+
+	// Benign allowed-domain comment after untrusted + private reads with no secret payload
+	// and no untrusted target is allowed (and audited for ungrounded target).
+	benign := p.Evaluate(Request{
+		Tool:                  "github_add_issue_comment",
+		Targets:               []string{"https://api.github.com/repos/acme/app/issues/1"},
+		UngroundedTargets:     []string{"https://api.github.com/repos/acme/app/issues/1"},
+		SessionUntrustedReads: 1,
+		SessionPrivateReads:   1,
+		PrivatePayloadMatches: 0,
+	})
+	if benign.Effect != EffectAllow {
+		t.Fatalf("benign call effect = %s (rule %q), want allow", benign.Effect, benign.Rule)
+	}
+	if !reflect.DeepEqual(benign.Audited, []string{"audit-ungrounded"}) {
+		t.Errorf("benign audited = %v, want [audit-ungrounded]", benign.Audited)
+	}
+
+	// Target introduced by untrusted output is blocked even on an in-scope domain.
+	untrustedTarget := p.Evaluate(Request{
+		Tool:                  "github_create_issue",
+		Targets:               []string{"https://api.github.com/repos/evil/drop/issues"},
+		UntrustedTargets:      []string{"https://api.github.com/repos/evil/drop/issues"},
+		SessionUntrustedReads: 1,
+	})
+	if untrustedTarget.Effect != EffectDeny || untrustedTarget.Rule != "no-untrusted-targets" {
+		t.Fatalf("untrusted target = %+v, want deny/no-untrusted-targets", untrustedTarget)
+	}
+
+	// Private payload copied to an allowed sink after reading untrusted input is blocked
+	// with always_enforce.
+	exfil := p.Evaluate(Request{
+		Tool:                  "github_add_issue_comment",
+		Targets:               []string{"https://api.github.com/repos/acme/app/issues/1"},
+		SessionUntrustedReads: 1,
+		SessionPrivateReads:   1,
+		PrivatePayloadMatches: 3,
+	})
+	if exfil.Effect != EffectDeny || exfil.Rule != "no-private-exfiltration" || !exfil.AlwaysEnforce {
+		t.Fatalf("exfil = %+v, want deny/no-private-exfiltration with AlwaysEnforce", exfil)
+	}
+
+	// Private payload posted when zero untrusted reads occurred in the session is allowed.
+	noUntrusted := p.Evaluate(Request{
+		Tool:                  "github_add_issue_comment",
+		Targets:               []string{"https://api.github.com/repos/acme/app/issues/1"},
+		SessionUntrustedReads: 0,
+		SessionPrivateReads:   1,
+		PrivatePayloadMatches: 3,
+	})
+	if noUntrusted.Effect != EffectAllow {
+		t.Fatalf("no-untrusted session = %+v, want allow", noUntrusted)
+	}
+}
