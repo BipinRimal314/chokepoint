@@ -198,6 +198,29 @@ func (p *Policy) HasAlwaysEnforce() bool {
 	return false
 }
 
+// UsesProvenance reports whether any rule references a provenance variable.
+// Deployments whose policy omits provenance rules skip opening and writing the
+// provenance store so they pay zero provenance I/O overhead.
+func (p *Policy) UsesProvenance() bool {
+	if p == nil {
+		return false
+	}
+	for _, r := range p.Rules {
+		for _, v := range []string{
+			"session_untrusted_reads",
+			"session_private_reads",
+			"untrusted_targets",
+			"ungrounded_targets",
+			"private_payload_matches",
+		} {
+			if strings.Contains(r.Match, v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Mode says what a deny does.
 type Mode string
 

@@ -232,30 +232,32 @@ func run(cfg config) error {
 		if err != nil {
 			return fmt.Errorf("load policy: workspace: %w", err)
 		}
-		provDir := cfg.provenanceDir
-		if provDir == "" {
-			policyAbs, err := filepath.Abs(cfg.policyPath)
+		if pol.UsesProvenance() {
+			provDir := cfg.provenanceDir
+			if provDir == "" {
+				policyAbs, err := filepath.Abs(cfg.policyPath)
+				if err != nil {
+					return fmt.Errorf("resolve policy path: %w", err)
+				}
+				stateDir, err := auditDir()
+				if err != nil {
+					return fmt.Errorf("provenance state dir: %w", err)
+				}
+				provDir = provenance.StateDirForPolicy(stateDir, policyAbs)
+			}
+			provStore, err = provenance.NewStore(provDir, provenance.StoreOptions{
+				Workspace: pol.Workspace,
+				Stream:    true,
+			})
 			if err != nil {
-				return fmt.Errorf("resolve policy path: %w", err)
+				return fmt.Errorf("provenance store: %w", err)
 			}
-			stateDir, err := auditDir()
-			if err != nil {
-				return fmt.Errorf("provenance state dir: %w", err)
-			}
-			provDir = provenance.StateDirForPolicy(stateDir, policyAbs)
+			defer func() {
+				if err := provStore.Close(); err != nil {
+					logger.Warn("closing provenance store", "error", err)
+				}
+			}()
 		}
-		provStore, err = provenance.NewStore(provDir, provenance.StoreOptions{
-			Workspace: pol.Workspace,
-			Stream:    true,
-		})
-		if err != nil {
-			return fmt.Errorf("provenance store: %w", err)
-		}
-		defer func() {
-			if err := provStore.Close(); err != nil {
-				logger.Warn("closing provenance store", "error", err)
-			}
-		}()
 		logger.Info("policy loaded",
 			"path", cfg.policyPath,
 			"rules", len(pol.Rules),

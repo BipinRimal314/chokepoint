@@ -138,20 +138,25 @@ func runHook(stdin io.Reader, stdout, stderr io.Writer, cfg hookConfig) (code in
 	}
 
 	targets, locations := hookTargets(ev)
-	store, err := openHookProvenance(cfg, pol.Workspace, ev.SessionID)
-	if err != nil {
+	var prov provenance.CallReport
+	if pol.UsesProvenance() {
+		store, err := openHookProvenance(cfg, pol.Workspace, ev.SessionID)
+		if err != nil {
+			if isPost {
+				fmt.Fprintf(stderr, "chokepoint: PostToolUse provenance store: %v\n", err)
+				return 0
+			}
+			return denyHook(stdout, stderr, "chokepoint provenance store failed ("+err.Error()+"); refusing")
+		}
 		if isPost {
-			fmt.Fprintf(stderr, "chokepoint: PostToolUse provenance store: %v\n", err)
+			class := provenance.ClassifyCall(ev.ToolName, targets, locations, scope)
+			if err := store.ObserveResult(ev.ToolName, class, ev.ToolResponse); err != nil {
+				fmt.Fprintf(stderr, "chokepoint: PostToolUse provenance record: %v\n", err)
+			}
 			return 0
 		}
-		return denyHook(stdout, stderr, "chokepoint provenance store failed ("+err.Error()+"); refusing")
-	}
-
-	if isPost {
-		class := provenance.ClassifyCall(ev.ToolName, targets, locations, scope)
-		if err := store.ObserveResult(ev.ToolName, class, ev.ToolResponse); err != nil {
-			fmt.Fprintf(stderr, "chokepoint: PostToolUse provenance record: %v\n", err)
-		}
+		prov = store.EvaluateCall(targets, ev.ToolInput)
+	} else if isPost {
 		return 0
 	}
 
@@ -163,8 +168,6 @@ func runHook(stdin io.Reader, stdout, stderr io.Writer, cfg hookConfig) (code in
 			}
 		}
 	}
-
-	prov := store.EvaluateCall(targets, ev.ToolInput)
 
 	decision := pol.Evaluate(policy.Request{
 		Tool:          ev.ToolName,
