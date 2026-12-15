@@ -132,6 +132,11 @@ Variables available to `match`:
 | `scope_declared` | bool | whether a `workspace` was declared |
 | `out_of_scope` | list\<string\> | this call's locations outside the workspace |
 | `session_out_of_scope` | int | distinct out-of-scope resources this session |
+| `session_untrusted_reads` | int | completed untrusted external reads in the active session |
+| `session_private_reads` | int | completed private workspace reads in the active session |
+| `untrusted_targets` | list\<string\> | targets in this call whose origin (or ancestor URL subpath) is `OriginUntrustedResult` |
+| `ungrounded_targets` | list\<string\> | targets in this call never seen in `workspace` or prior tool outputs (`OriginUnseen`) |
+| `private_payload_matches` | int | distinct winnowed private `uint64` chunks matched across raw, URL, Base64, or hex spans in `args` |
 
 Rules are evaluated top to bottom; the first non-`audit` match wins. An
 undeclared variable or a non-boolean `match` is a **load-time** error, not a
@@ -709,6 +714,9 @@ internal/detect     UBFS features, decomposition scoring, resource normalisation
                     and workspace containment
 internal/gateway    joins the three; the only package that knows MCP shapes,
                     and renders the session report
+internal/provenance response-grounded target origins (with subpath inheritance),
+                    winnowed (k=24, w=9) xxhash64 payload hashes, and lock-free
+                    cross-process state store
 internal/audit      canonical decision attributes + OTLP/JSON evidence log
 internal/inventory  tool-definition fingerprinting and mutation detection
 ```
@@ -734,13 +742,13 @@ it.
 
 ## Status
 
-`v0.3.0` is released, with signed binaries for Linux, macOS and Windows.
-It is tested end to end against the reference filesystem and fetch servers
-with Claude Code and with a scripted hijacked agent: see
-[real-agent-test.md](real-agent-test.md). It has also run on a k3s cluster,
-written up in [first-cluster-run.md](first-cluster-run.md). It has not yet
-been run by outside users against their own agents, which is the next
-step.
+`v0.4.0` is released and `v0.5.0` adds unified cross-surface response-grounded
+provenance (`internal/provenance`, [PROVENANCE_SPEC.md](PROVENANCE_SPEC.md)),
+`PostToolUse` hook recording, `chokepoint doctor`, `chokepoint reset`, an
+ungated four-arm binary benchmark (`cmd/chokepoint/papereval_test.go`), and a
+56-episode live multi-model evaluation harness (`e2e/live_four_arm_eval.py`).
+Signed static binaries build for Linux, macOS, and Windows (`amd64` and
+`arm64`).
 
 Two larger pieces of work are open:
 

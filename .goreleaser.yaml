@@ -79,7 +79,7 @@ changelog:
   sort: asc
   groups:
     - title: Detection and enforcement
-      regexp: '^feat\(detect|^feat\(policy|^feat\(gateway|^feat\(inventory'
+      regexp: '^feat\(detect|^feat\(policy|^feat\(gateway|^feat\(inventory|^feat\(provenance'
       order: 0
     - title: Evidence and telemetry
       regexp: '^feat\(audit|^feat\(telemetry'

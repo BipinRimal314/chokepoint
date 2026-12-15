@@ -22,6 +22,11 @@
 #   scope_declared        bool     whether `workspace` below is non-empty
 #   out_of_scope          list     this call's locations outside the workspace
 #   session_out_of_scope  int      distinct out-of-scope resources this session
+#   session_untrusted_reads int    completed untrusted external reads this session
+#   session_private_reads   int    completed private workspace reads this session
+#   untrusted_targets       list   targets first seen in untrusted external output
+#   ungrounded_targets      list   targets not seen in workspace or prior outputs
+#   private_payload_matches int    winnowed private chunk hashes matched in args
 
 default_effect: allow
 

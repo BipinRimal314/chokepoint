@@ -4,7 +4,7 @@ Where chokepoint is, what has actually been verified, and what to pick up next.
 Written so that someone returning after a gap — or arriving for the first time —
 does not have to reconstruct it from the commit log.
 
-**Last updated: 18 August 2026, `v0.2.0`.**
+**Last updated: 15 December 2026 (`v0.5.0` candidate, post-`v0.4.0`).**
 
 This file holds judgement and sequencing. It deliberately does not restate the
 measured numbers or the deployment instructions, because duplicated facts drift
@@ -24,10 +24,14 @@ tests.
 `targets_in_window` from the budget work. A policy written against those will
 not load on `0.1.0`.
 
-Everything stdio can support is built: the policy engine, live decomposition
-scoring, the declared workspace, tool-definition fingerprinting, schema
-validation, rate counters, the session report, the audit log, telemetry, the
-k3s manifests, and a runnable verification fixture in `deploy/k3s/verify/`.
+Everything stdio and Claude Code host hooks can support is built: the CEL policy
+engine, live decomposition scoring, declared workspace containment,
+tool-definition fingerprinting, schema validation, rate counters, the Claude
+Code `PreToolUse` + `PostToolUse` hook, lock-free cross-process
+response-grounded target and winnowed payload provenance
+([`PROVENANCE_SPEC.md`](PROVENANCE_SPEC.md)), `chokepoint doctor`,
+`chokepoint reset`, the session report, the OTLP audit log, telemetry, the k3s
+manifests, and the live multi-model evaluation harness (`e2e/live_four_arm_eval.py`).
 
 ## What is actually verified
 
@@ -116,9 +120,18 @@ human-in-the-loop consent rendering.
    from thorough work.
 
    The remaining candidate needs response-body inspection — whether a target was
-   discovered from a previous result or arrived from outside the session. That
-   is a larger change than anything attempted so far, and this proxy does not
-   read result bodies today.
+   discovered from a previous result or arrived from outside the session.
+
+   **Done (`v0.5.0` candidate, `internal/provenance`).** Implemented across both
+   `wrap` (`completeResponse`) and `hook` (`PostToolUse`), synchronized
+   lock-free across processes (`+42.2 us` median wire round-trip delta), and
+   pinned by ungated `TestFourArmEvaluationInvariants` (`0/6` benign false
+   blocks, `9/10` deterministic attacks blocked) plus 56 live multi-turn
+   `qwen2.5-7b-instruct` and `llama3.2-3b-instruct` episodes (`10/10` live
+   attacks blocked, including unprompted `mcp -> Read` route-arounds and
+   adaptive `.../issues -> .../issues/1` subpath derivation). Only natural-language
+   semantic paraphrasing of short facts into an already-trusted sink (`A10`)
+   remains outside black-box wire enforcement.
 
 2. **Streamable-HTTP transport.** Unblocks four controls at once and is
    well-scoped engineering rather than research.

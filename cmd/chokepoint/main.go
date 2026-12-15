@@ -117,6 +117,8 @@ options:
   --otlp-insecure   send traces to a remote E without TLS (spans include paths)
   --log-level LEVEL debug, info, warn, error (default info)
   --audit-log PATH  append tool-call decisions to PATH as OTLP/JSON lines
+  --provenance-dir PATH
+                    directory for cross-process provenance state (default under state dir)
   --report          print a session report to stderr on exit (default off)
   --version         print version and exit
 

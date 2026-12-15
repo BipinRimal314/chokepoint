@@ -168,7 +168,7 @@ type Options struct {
 	// fingerprints across processes. Nil disables provenance tracking.
 	Provenance *provenance.Store
 	Logger     *slog.Logger
-	Observer  Observer
+	Observer   Observer
 	// Monitor forwards calls the policy denies instead of refusing them, and
 	// records each as a violation that was not enforced. It is the switch for
 	// agents that must keep running unattended.
